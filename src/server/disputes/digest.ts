@@ -2,7 +2,7 @@ import { prisma } from "../db";
 import type { Actor } from "../domain";
 import { ok, refusal, type Result } from "../errors";
 import { can } from "../policy";
-import { compareByDeadlineRisk, isOpen, riskTier, type RiskTier } from "./rules";
+import { compareByDeadlineRisk, isOpen, isPastDeadline, riskTier, type RiskTier } from "./rules";
 import { toDisputeView, type DisputeView } from "./view";
 
 /** Backlog 7: an in-app list of open cases due within 2 days. No email. Read-only. */
@@ -10,7 +10,7 @@ export const DIGEST_WINDOW_HOURS = 48;
 const HOUR_MS = 3_600_000;
 
 export const DIGEST_GROUPS = [
-  { key: "past_due", label: "Past due", hint: "The deadline has passed. The next action on these will expire them." },
+  { key: "past_due", label: "Past due", hint: "The deadline has passed. Cases waiting on us expire at the next action." },
   { key: "today", label: "Due in the next 24 hours", hint: null },
   { key: "tomorrow", label: "Due in 24–48 hours", hint: null },
 ] as const;
@@ -37,12 +37,17 @@ function groupOf(dueAt: Date, now: Date): DigestGroupKey {
   return left <= 24 * HOUR_MS ? "today" : "tomorrow";
 }
 
-function nextStep(d: DisputeView, actor: Actor): { text: string; needsYou: boolean } {
+function nextStep(d: DisputeView, actor: Actor, pastDue: boolean): { text: string; needsYou: boolean } {
   switch (d.status) {
     case "NEW":
       return { text: "Check the evidence and file the chargeback", needsYou: can(actor, "dispute:file") };
     case "CHARGEBACK_FILED":
-      return { text: "Waiting on the merchant's response", needsYou: false };
+      return {
+        text: pastDue ? "The merchant didn't answer in time. Waiting for the network to confirm the win" : "Waiting on the merchant's response",
+        needsYou: false,
+      };
+    case "FILING_REJECTED":
+      return { text: "Write it off or reverse the credit", needsYou: can(actor, "decision:propose") };
     case "REPRESENTMENT_RECEIVED":
       return { text: "Propose a decision", needsYou: can(actor, "decision:propose") };
     case "DECISION_PENDING":
@@ -69,7 +74,7 @@ export async function getDueSoonDigest(actor: Actor | null, now = new Date()): P
     .sort((a, b) => compareByDeadlineRisk(a, b, now));
   const items: DigestItem[] = rows.map((d) => {
     const view = toDisputeView(d);
-    const step = nextStep(view, actor);
+    const step = nextStep(view, actor, isPastDeadline(d.dueAt, now));
     return { ...view, risk: riskTier(d.dueAt, now), group: groupOf(d.dueAt, now), nextStep: step.text, needsYou: step.needsYou };
   });
   return ok({

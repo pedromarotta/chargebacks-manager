@@ -1,6 +1,16 @@
 # How this was built
 
-Everything in this repo except AGENTS.md, SPEC.md, BUSINESS_RULES.md, DESIGN.md, BUILD_LOG.md, ARCHITECTURE.md and README.md was written by Devin, from one Slack request plus one follow-up for the review fixes. I reviewed every PR and merged them in order. One bug was fixed later, in December: the card number check could mistake our own random IDs for card numbers.
+Everything in this repo except AGENTS.md, SPEC.md, BUSINESS_RULES.md, DESIGN.md, BUILD_LOG.md, ARCHITECTURE.md and README.md was written by Devin, from one Slack request plus one follow-up for the review fixes. I reviewed every PR and merged them in order.
+
+After Devin's run, in December, these changed:
+- The card number check no longer mistakes our own random IDs for card numbers.
+- It now catches a card number followed by an expiry or CVV, and refuses far fewer ordinary PDFs.
+- A filed chargeback the merchant never answers can now be ruled won. Cases waiting on the merchant or the network no longer expire.
+- The due-soon digest shows a next step for rejected filings.
+- `INSERT OR REPLACE` can no longer rewrite a history row.
+- Dependency updates, and the build now runs in CI.
+
+The Results section below describes the original run, which had 93 tests.
 
 ## Inputs (written by me, committed before the run)
 - **AGENTS.md:** stack, layout, controls, PR rules, and how to work from a Slack request.
@@ -35,7 +45,7 @@ Posted in Slack (#internal-tools) on October 21, 2026 at 16:08 (UTC−3):
 | 18:35 | I merged #1–#13 into main, in order |
 
 ## Results
-- **13 PRs**, each with CI (lint, typecheck, tests, build) green, merged into main.
+- **13 PRs**, each with CI (lint, typecheck, tests) green, merged into main.
 - **93 tests**, one or more per rule, including a positive control for maker-checker.
 - **Cost:** one day of the Pro plan's included quota, plus **$6.17** of on-demand usage.
 

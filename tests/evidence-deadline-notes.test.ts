@@ -1,5 +1,7 @@
 import { beforeAll, describe, expect, it } from "vitest";
-import { approveDecision, fileChargeback, proposeDecision, rejectDecision, setEvidence } from "@/server/disputes/service";
+import { buildTimeline } from "@/lib/timeline";
+import { getCase } from "@/server/disputes/queries";
+import { NETWORK_ACTOR, approveDecision, fileChargeback, proposeDecision, recordRuling, rejectDecision, setEvidence } from "@/server/disputes/service";
 import { prisma } from "@/server/db";
 import { historyFor, makeCase, networkCallsFor, seedDb, users } from "./helpers";
 
@@ -47,6 +49,56 @@ describe("R1 deadline", () => {
       expect(h).toHaveLength(1);
       expect(JSON.parse(h[0].after ?? "{}")).toMatchObject({ code: "PAST_DEADLINE", status: "EXPIRED" });
     }
+  });
+});
+
+describe("R1 deadline when the next step isn't ours", () => {
+  const LATE = { status: "CHARGEBACK_FILED", dueInDays: -0.01 } as const;
+  const statusNow = async (id: string) => (await prisma.dispute.findUniqueOrThrow({ where: { id } })).status;
+
+  it("a filed case the merchant never answered can be ruled WON once the deadline passes (R1, R7)", async () => {
+    const c = await makeCase(LATE);
+    expect(await recordRuling(NETWORK_ACTOR, c.id, { outcome: "WON" })).toMatchObject({ ok: true, value: { status: "CLOSED_WON", fundsStatus: null } });
+    const h = await historyFor(c.id);
+    expect(h.map((row) => row.action)).toEqual(["ruling_recorded"]);
+    expect(JSON.parse(h[0].before ?? "{}")).toEqual({ status: "CHARGEBACK_FILED" });
+    expect(await networkCallsFor(c.id)).toHaveLength(0);
+    const view = await getCase(users.dan, c.id);
+    if (!view.ok) throw new Error(view.message);
+    const steps = buildTimeline(view.value.dispute, view.value.history);
+    expect(steps.map((s) => s.state)).toEqual(["done", "done", "done", "done", "done", "skipped", "skipped", "skipped"]);
+    expect(steps[4].detail).toMatch(/didn't respond/);
+
+    const noCredit = await makeCase({ ...LATE, provisionalCreditCents: 0 });
+    expect(await recordRuling(NETWORK_ACTOR, noCredit.id, { outcome: "WON" })).toMatchObject({ ok: true, value: { fundsStatus: "FUNDS_NOT_YET_RECEIVED" } });
+  });
+
+  it("a filed case can't be ruled WON before the deadline, or LOST at any time (R1, R7)", async () => {
+    const early = await makeCase({ status: "CHARGEBACK_FILED" });
+    const late = await makeCase(LATE);
+    const refused = [
+      [early.id, "WON", /merchant can still answer/],
+      [early.id, "LOST", /can't be ruled lost/],
+      [late.id, "LOST", /can't be ruled lost/],
+    ] as const;
+    for (const [id, outcome, message] of refused) {
+      expect(await recordRuling(NETWORK_ACTOR, id, { outcome })).toMatchObject({ ok: false, code: "INVALID_STATUS", message: expect.stringMatching(message) });
+      expect(await statusNow(id)).toBe("CHARGEBACK_FILED");
+    }
+    expect((await historyFor(early.id)).map((row) => row.action)).toEqual(["action_refused", "action_refused"]);
+    expect((await historyFor(late.id)).map((row) => row.action)).toEqual(["action_refused"]);
+  });
+
+  it("acting on a past-due case that waits on the merchant or the network is refused without expiring it (R1)", async () => {
+    const filed = await makeCase(LATE);
+    const preArb = await makeCase({ status: "PRE_ARB_FILED", decisionType: "ESCALATE_PRE_ARB", proposedBy: "u_ana", dueInDays: -0.01 });
+    for (const c of [filed, preArb]) {
+      expect(await approveDecision(users.carla, c.id, {})).toMatchObject({ ok: false, code: "ALREADY_DECIDED" });
+      expect(await proposeDecision(users.ana, c.id, { decisionType: "ACCEPT_LOSS_WRITE_OFF", note: "late but accepting" })).toMatchObject({ ok: false, code: "INVALID_STATUS" });
+      expect(await statusNow(c.id)).toBe(c.status);
+      expect(await historyFor(c.id)).toHaveLength(2);
+    }
+    expect(await recordRuling(NETWORK_ACTOR, preArb.id, { outcome: "WON" })).toMatchObject({ ok: true, value: { status: "CLOSED_WON" } });
   });
 });
 

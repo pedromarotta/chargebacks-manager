@@ -10,7 +10,7 @@ async function countHistory() {
 }
 
 describe("R9 history", () => {
-  it("every write leaves exactly one history row, and UPDATE or DELETE on history throws (R9)", async () => {
+  it("every write leaves exactly one history row, and UPDATE, DELETE or REPLACE on history throws (R9)", async () => {
     const newCase = await makeCase({ status: "NEW", reasonCode: "DUPLICATE" });
     const big = await makeCase({ amountCents: 75000 });
     const big2 = await makeCase({ amountCents: 75000 });
@@ -35,6 +35,10 @@ describe("R9 history", () => {
 
     await expect(prisma.$executeRawUnsafe(`UPDATE "History" SET note = 'x'`)).rejects.toThrow(/append-only/);
     await expect(prisma.$executeRawUnsafe(`DELETE FROM "History"`)).rejects.toThrow(/append-only/);
+    const first = await prisma.history.findFirstOrThrow({ orderBy: { id: "asc" } });
+    const replace = `INSERT OR REPLACE INTO "History" (id, at, actor_id, actor_role, action) VALUES (${first.id}, 0, 'u_forged', 'lead', 'forged')`;
+    await expect(prisma.$executeRawUnsafe(replace)).rejects.toThrow(/append-only/);
+    expect(await prisma.history.findUniqueOrThrow({ where: { id: first.id } })).toEqual(first);
     await expect(prisma.history.updateMany({ data: { note: "x" } })).rejects.toThrow();
   });
 });

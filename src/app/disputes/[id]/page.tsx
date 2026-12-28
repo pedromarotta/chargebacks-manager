@@ -114,6 +114,7 @@ export default async function CasePage({ params }: { params: Promise<{ id: strin
             missingEvidence={missingRequiredEvidence(evidence).map((e) => e.label)}
             needsApproval={needsApproval(d.amountCents, d.currency)}
             preArbFee={formatMoney(NETWORK.preArbitrationFeeCents, NETWORK.feeCurrency)}
+            pastDue={risk === "breached"}
           />
           {d.status === "CLOSED_WON" ? (
             <FundsPanel

@@ -48,6 +48,13 @@ describe("due-soon digest (backlog 7)", () => {
     const fresh = await caseDueIn(5, { status: "NEW" });
     expect(await step(users.ana, fresh.id)).toMatchObject({ needsYou: true });
     expect(await step(users.dan, fresh.id)).toMatchObject({ needsYou: false });
+    const rejected = await caseDueIn(5, { status: "FILING_REJECTED" });
+    expect(await step(users.ana, rejected.id)).toMatchObject({ nextStep: "Write it off or reverse the credit", needsYou: true });
+    expect(await step(users.dan, rejected.id)).toMatchObject({ needsYou: false });
+    const filed = await caseDueIn(5, { status: "CHARGEBACK_FILED" });
+    expect(await step(users.ana, filed.id)).toMatchObject({ nextStep: "Waiting on the merchant's response", needsYou: false });
+    const unanswered = await caseDueIn(-1, { status: "CHARGEBACK_FILED" });
+    expect(await step(users.ana, unanswered.id)).toMatchObject({ nextStep: expect.stringMatching(/confirm the win/), needsYou: false });
   });
 
   it("is read-only: never expires or writes history, and needs a session", async () => {

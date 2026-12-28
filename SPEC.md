@@ -40,22 +40,22 @@ Every morning ops imports one disputes file. It combines the new disputes our cl
 4. **Approve or reject.** A lead who did not propose the decision.
    - Approve sends ACCEPT or PRE_ARB once and sets WRITTEN_OFF, CLOSED_LOST (provisional credit set to 0) or PRE_ARB_FILED.
    - Reject returns the case to REPRESENTMENT_RECEIVED and clears the decision fields; the history keeps them.
-5. **Ruling.** Dev only: `npm run ruling -- <id> WON|LOST` on a PRE_ARB_FILED case sets CLOSED_WON or CLOSED_LOST.
+5. **Ruling.** Dev only: `npm run ruling -- <id> WON|LOST` on a PRE_ARB_FILED case sets CLOSED_WON or CLOSED_LOST. WON also works on a CHARGEBACK_FILED case once due_at has passed: the merchant never answered, so the issuer wins (BUSINESS_RULES §1).
 
 ## Rules
 Enforced on the server, using values read from the database inside the transaction. Every refusal also writes a history row (R9).
 
-- **R1 Deadline.** Nothing can be filed, proposed, approved or rejected after due_at. The case becomes EXPIRED and the request gets 409 PAST_DEADLINE.
+- **R1 Deadline.** Nothing can be filed, proposed, approved or rejected after due_at. If our team owed the next step (NEW, FILING_REJECTED, REPRESENTMENT_RECEIVED or DECISION_PENDING), the case becomes EXPIRED and the request gets 409 PAST_DEADLINE. A past-due CHARGEBACK_FILED or PRE_ARB_FILED case is waiting on the merchant or the network, so it keeps its status and the request gets the usual status refusal.
 - **R2 Evidence.** Filing needs every required evidence item for the reason code checked; otherwise 409 EVIDENCE_REQUIRED.
 - **R3 Threshold.** Decisions under 50000 cents execute when proposed; at 50000 or more they need approval. The threshold is per currency, and all seed data is USD.
 - **R4 Maker-checker.** The person who proposed a decision can never approve or reject it, whatever their role. There is no bypass. Returns 409 SELF_APPROVAL_BLOCKED and writes a `decision_blocked` history row.
 - **R5 Roles.** Leads approve and reject. Analysts and leads propose, file and import. Auditors read and export. Anything else returns 403 ROLE_NOT_ALLOWED.
 - **R6 Notes.** Proposing and rejecting need a note of at least 10 characters, giving the reason; otherwise 400 NOTE_TOO_SHORT. Approving needs no note; an optional comment is saved if given.
-- **R7 Status.** NEW → CHARGEBACK_FILED → REPRESENTMENT_RECEIVED → (DECISION_PENDING) → WRITTEN_OFF, CLOSED_LOST or PRE_ARB_FILED → CLOSED_WON or CLOSED_LOST. Any open case can become EXPIRED. Decisions use a conditional update `WHERE status = 'DECISION_PENDING'`; a second decision gets 409 ALREADY_DECIDED.
+- **R7 Status.** NEW → CHARGEBACK_FILED → REPRESENTMENT_RECEIVED → (DECISION_PENDING) → WRITTEN_OFF, CLOSED_LOST or PRE_ARB_FILED → CLOSED_WON or CLOSED_LOST. CHARGEBACK_FILED goes straight to CLOSED_WON when the merchant doesn't answer by due_at. An open case can become EXPIRED only when the next step is ours (R1). Decisions use a conditional update `WHERE status = 'DECISION_PENDING'`; a second decision gets 409 ALREADY_DECIDED.
 - **R8 Exactly once.** `network.submit({ idempotencyKey: dispute.id + ':' + message })`. A repeated key returns the first result, so double clicks and concurrent approvals produce one NetworkCall.
-- **R9 History.** Every change and every refused attempt writes one history row in the same transaction. The history table is append-only: SQLite triggers abort UPDATE and DELETE.
+- **R9 History.** Every change and every refused attempt writes one history row in the same transaction. The history table is append-only: SQLite triggers abort UPDATE, DELETE and an INSERT OR REPLACE over an existing row.
 - **R10 Import.** Analysts and leads only.
-  - A row is rejected, with its reason recorded, if it has a missing or invalid amount, currency, due_at or reason_code; a card field that isn't exactly 4 digits; or any 13–19 digit number that passes the Luhn check, in any column.
+  - A row is rejected, with its reason recorded, if it has a missing or invalid amount, currency, due_at or reason_code; a card field that isn't exactly 4 digits; or any 13–19 digit number that passes the Luhn check, in any column. A number written unbroken or in a usual card grouping (4-4-4-4, 4-4-4-4-3, 4-6-5, 4-6-4, 4-3-3-3 or 6-13) is caught even when an expiry, CVV or other digits follow it after a separator, and with up to three spaces, dashes, en dashes, underscores, dots or slashes between its groups.
   - A row for a case_id that already exists, with a merchant_response, records the representment on that case when it is CHARGEBACK_FILED and not past due_at: it becomes REPRESENTMENT_RECEIVED with a new due_at, and gets a `representment_received` history row by the importing user. If the case is past due_at, the row is rejected.
   - Any other row for a case_id that already exists, or repeated in the same file, is recorded as DUPLICATE.
   - Valid rows become NEW cases, or REPRESENTMENT_RECEIVED when merchant_response is present. Each gets the evidence checklist for its reason code and a provisional credit equal to the amount.

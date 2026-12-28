@@ -27,6 +27,13 @@ export function isOpen(status: string): boolean {
   return (OPEN_STATUSES as readonly string[]).includes(status);
 }
 
+const OUR_TURN: readonly string[] = ["NEW", "FILING_REJECTED", "REPRESENTMENT_RECEIVED", "DECISION_PENDING"] satisfies Status[];
+
+/** R1: only a case where our team owes the next step can expire. In the other open ones we're waiting on the merchant or the network. */
+export function isOurTurn(status: string): boolean {
+  return OUR_TURN.includes(status);
+}
+
 /** R1 */
 export function isPastDeadline(dueAt: Date, now: Date): boolean {
   return now.getTime() > dueAt.getTime();
@@ -52,12 +59,12 @@ export function isValidNote(note: string | null | undefined): boolean {
 /** R7 */
 export const TRANSITIONS: Readonly<Record<Status, readonly Status[]>> = {
   NEW: ["CHARGEBACK_FILED", "EXPIRED"],
-  CHARGEBACK_FILED: ["REPRESENTMENT_RECEIVED", "FILING_REJECTED", "EXPIRED"],
+  CHARGEBACK_FILED: ["REPRESENTMENT_RECEIVED", "FILING_REJECTED", "CLOSED_WON"],
   // BUSINESS_RULES §1: a rejected filing goes to ops review, which can only accept the loss.
   FILING_REJECTED: ["DECISION_PENDING", "WRITTEN_OFF", "CLOSED_LOST", "EXPIRED"],
   REPRESENTMENT_RECEIVED: ["DECISION_PENDING", "WRITTEN_OFF", "CLOSED_LOST", "PRE_ARB_FILED", "EXPIRED"],
   DECISION_PENDING: ["WRITTEN_OFF", "CLOSED_LOST", "PRE_ARB_FILED", "REPRESENTMENT_RECEIVED", "FILING_REJECTED", "EXPIRED"],
-  PRE_ARB_FILED: ["CLOSED_WON", "CLOSED_LOST", "EXPIRED"],
+  PRE_ARB_FILED: ["CLOSED_WON", "CLOSED_LOST"],
   WRITTEN_OFF: [],
   CLOSED_LOST: [],
   CLOSED_WON: [],

@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { mkdir, readFile, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { containsCardNumber } from "./import";
+import { containsCardNumber, fileTextContainsCardNumber } from "./import";
 
 /** Local evidence-file storage (backlog 2). Files are stored under random keys, never under the uploaded name. */
 export const MAX_FILE_BYTES = 5 * 1024 * 1024;
@@ -35,11 +35,13 @@ export function cleanFilename(name: string): string {
 }
 
 /**
- * Best-effort PAN check on the raw bytes (catches text layers in uncompressed PDFs).
- * Compressed PDF streams and images can't be read this way.
+ * Best-effort PAN check on the raw bytes (catches card-shaped numbers in uncompressed text).
+ * Compressed PDF streams and images can't be read this way. The filename gets the full text check.
  */
 export function fileContainsCardNumber(filename: string, bytes: Uint8Array): boolean {
-  return containsCardNumber(filename) || containsCardNumber(Buffer.from(bytes).toString("latin1"));
+  // latin1 splits a UTF-8 non-breaking space or en dash into several characters; put them back together.
+  const text = Buffer.from(bytes).toString("latin1").replaceAll("\u00C2\u00A0", "\u00A0").replaceAll("\u00E2\u0080\u0093", "\u2013");
+  return containsCardNumber(filename) || fileTextContainsCardNumber(text);
 }
 
 export function sha256Hex(bytes: Uint8Array): string {

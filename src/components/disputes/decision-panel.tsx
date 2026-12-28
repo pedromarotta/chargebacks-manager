@@ -25,11 +25,12 @@ interface Props {
   missingEvidence: string[];
   needsApproval: boolean;
   preArbFee: string;
+  pastDue: boolean;
 }
 
 type Choice = "ACCEPT_LOSS_WRITE_OFF" | "ACCEPT_LOSS_REVERSE_CREDIT" | "ESCALATE_PRE_ARB";
 
-export function DecisionPanel({ dispute: d, userId, names, perms, missingEvidence, needsApproval, preArbFee }: Props) {
+export function DecisionPanel({ dispute: d, userId, names, perms, missingEvidence, needsApproval, preArbFee, pastDue }: Props) {
   const router = useRouter();
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -210,7 +211,7 @@ export function DecisionPanel({ dispute: d, userId, names, perms, missingEvidenc
       </div>
     );
   } else if (d.status === "CHARGEBACK_FILED") {
-    body = <p className="text-sm text-muted-foreground">Filed with the network. Waiting for the merchant&apos;s response.</p>;
+    body = <p className="text-sm text-muted-foreground">{pastDue ? "The merchant didn't answer in time. Waiting for the network to confirm the win." : "Filed with the network. Waiting for the merchant's response."}</p>;
   } else if (d.status === "PRE_ARB_FILED") {
     body = (
       <div className="text-sm">

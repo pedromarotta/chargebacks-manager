@@ -25,7 +25,7 @@ Analysts and leads can attach files to evidence items while the case is still op
 
 - Storage is local, in `UPLOAD_DIR` (default `./uploads`, gitignored, cleared by `npm run reset`). Files are saved under a random UUID, never under the uploaded name.
 - Accepted: PDF, PNG and JPEG, detected from the file's bytes, up to 5 MB.
-- Files with a full card number in the name or readable text are refused. This is best effort: compressed PDF text and images can't be scanned, so redact before uploading.
+- Files with a full card number in the name or readable text are refused. In the file's bytes, only unbroken digits and the usual card groupings count (listed under *Card number audit*). Numbers starting with 0, unbroken `YYYYMMDDhhmmss` timestamps starting with 19 or 20, and bracketed lists of 8 or more numbers are skipped, because PDFs are full of them (index offsets, dates, font tables). This is best effort both ways: compressed PDF text and images can't be scanned, so redact before uploading, and an ID or coordinate inside a PDF can still look like a card number and block it.
 - Each upload writes one `evidence_file_attached` history row with the file name, size and SHA-256. Refusals write a row too.
 - `POST /api/disputes/:id/files` takes multipart `key` + `file` and requires the header `x-cbm-upload: 1`, which blocks cross-site form posts. `GET /api/disputes/:id/files/:fileId` always downloads the file as an attachment.
 
@@ -56,11 +56,11 @@ Auditors get an *Export CSV* button on the queue and on the history page. Both e
 
 ## Due-soon digest
 
-*Due soon* in the sidebar, with a count badge, lists every open case due within 48 hours, including open cases already past due that haven't been expired yet. Cases are grouped into past due, the next 24 hours and 24–48 hours, then sorted by deadline risk. Each row shows the next step and a *Needs you* tag when the current user can take it. For example, a lead sees "Approve or reject" on a pending decision unless they proposed it. `getDueSoonDigest()` is read-only: opening the page never writes or expires anything (R1 expiry still only happens when someone acts on a case). It's in-app only, so no email is sent.
+*Due soon* in the sidebar, with a count badge, lists every open case due within 48 hours, including open cases already past due that haven't been expired yet. Cases are grouped into past due, the next 24 hours and 24–48 hours, then sorted by deadline risk. Each row shows the next step and a *Needs you* tag when the current user can take it. For example, a lead sees "Approve or reject" on a pending decision unless they proposed it. `getDueSoonDigest()` is read-only: opening the page never writes or expires anything (R1 expiry still only happens when someone acts on a case, and only if the next step was ours). A filed case past its deadline shows that the merchant didn't answer and the win is waiting for the network's confirmation. It's in-app only, so no email is sent.
 
 ## Lifecycle timeline and rejected filings
 
-The case page shows the 8 steps from BUSINESS_RULES §1: intake, validation, filing, evidence, representment, analysis, pre-arbitration and arbitration. `buildTimeline()` (`src/lib/timeline.ts`) works out each step's state (done, current, failed, doesn't apply, not started) and date from the case and its history. Completed steps form an unbroken sequence, and the first incomplete one is current. An accepted loss marks steps 7–8 as not applying. Expiry marks the current step failed.
+The case page shows the 8 steps from BUSINESS_RULES §1: intake, validation, filing, evidence, representment, analysis, pre-arbitration and arbitration. `buildTimeline()` (`src/lib/timeline.ts`) works out each step's state (done, current, failed, doesn't apply, not started) and date from the case and its history. Completed steps form an unbroken sequence, and the first incomplete one is current. An accepted loss marks steps 7–8 as not applying. If the merchant never answers, `npm run ruling -- <case_id> WON` after the deadline closes the case as won: step 5 is done and steps 6–8 don't apply. Expiry marks the current step failed.
 
 **Rejected filing.** The network can reject a filed chargeback. Simulate it with `npm run reject-filing -- <case_id> "<reason>"`, which goes through `rejectFiling()`, a `network:event`. The case moves to `FILING_REJECTED`, step 3 shows as failed with the reason, steps 4–8 don't apply, and an *Ops review* step becomes current. Ops review can only accept the loss, either by writing it off or by reversing the credit, and the normal rules apply: the $500 threshold, maker-checker, notes, and deadline (30 days). Pre-arbitration is refused. No network message is sent on that decision, because no chargeback exists at the network. Rejecting the proposal returns the case to `FILING_REJECTED`.
 
@@ -88,10 +88,16 @@ Calls to the simulated network no longer happen inside the database transaction.
 
 ## Card number audit
 
-`tests/pan-audit.test.ts` is the proof that a full card number can't be stored, returned or exported. Using four card-number formats (plain, spaced, dashed, Amex), it sends a PAN through every write path: import fields, the import filename, decision notes, approve and reject notes, memos, bulk notes and ids, representment text, evidence keys, file names and file bytes, and case ids in the URL. Then it:
+`tests/pan-audit.test.ts` is the proof that a full card number can't be stored, returned or exported. Using ten card-number formats (plain, spaced, dashed, dotted, non-breaking spaces, Amex, Diners, followed by an expiry, followed by a CVV, Diners followed by an expiry), it sends a PAN through every write path: import fields, the import filename, decision notes, approve and reject notes, memos, bulk notes and ids, representment text, evidence keys, file names and file bytes, and case ids in the URL. Then it:
 
-- reads every string column of every table, plus every uploaded file, and expects no Luhn-valid 13–19 digit run;
+- reads every string column of every table, plus every uploaded file, and expects no Luhn-valid 13–19 digit number, and none of the test numbers' own digits;
 - serializes every response from those writes, plus every case page, the queue, the full history and both CSV exports, and expects the same.
+
+`containsCardNumber()` looks for 13–19 digit numbers in any grouping, with single spaces or dashes. Then it looks for unbroken numbers and the usual card groupings (4-4-4-4, 4-4-4-4-3, 4-6-5, 4-6-4, 4-3-3-3 or 6-13) on their own, so those are caught even when an expiry, CVV or other digits follow after a separator. Between those groups it accepts up to three spaces, dashes, en dashes, underscores, dots or slashes. Known gaps, all usually missed:
+
+- a number in an unusual grouping with other digits next to it;
+- a CVV typed straight onto the number (17–19 digits with nothing in between), which reads as one longer number;
+- other separators, such as commas, or more than three separator characters between groups.
 
 How it's enforced:
 
@@ -126,15 +132,15 @@ curl -s -b ana.jar -H 'content-type: application/json' -d '{}' localhost:3000/ap
 
 | Rule | Enforced in |
 |---|---|
-| R1 deadline | `src/server/disputes/service.ts` `loadCase()` (expires the case and refuses), `rules.ts` `isPastDeadline()` |
+| R1 deadline | `src/server/disputes/service.ts` `loadCase()` (refuses, and expires the case if the next step was ours), `rules.ts` `isPastDeadline()` / `isOurTurn()`; `recordRuling()` accepts WON on a filed case only after the deadline |
 | R2 evidence | `service.ts` `fileChargeback()`, `rules.ts` `missingRequiredEvidence()` / `EVIDENCE_TEMPLATES` |
 | R3 threshold | `service.ts` `proposeDecision()`, `rules.ts` `needsApproval()` (USD 50000 cents; other currencies always need approval) |
 | R4 maker-checker | `service.ts` `approveDecision()` / `rejectDecision()`, `rules.ts` `isSelfDecision()` |
 | R5 roles | `src/server/policy.ts` `can()` (deny by default), called first by every write |
 | R6 notes | `rules.ts` `isValidNote()` (10+ characters after trimming) |
 | R7 status | conditional `updateMany({ where: { id, status } })` in every transition |
-| R8 exactly once | `src/server/network.ts` `submit()` with a unique idempotency key `<caseId>:<message>` |
-| R9 history | `src/server/history.ts` `record()` inside the same transaction; SQLite triggers in the init migration abort UPDATE/DELETE |
+| R8 exactly once | `src/server/network.ts` `enqueue()` and `deliverOutbox()` with a unique idempotency key `<caseId>:<message>` |
+| R9 history | `src/server/history.ts` `record()` inside the same transaction; SQLite triggers in the `init` and `history_no_replace` migrations abort UPDATE, DELETE and REPLACE |
 | R10 import | `src/server/import.ts` (CSV parsing, field checks, Luhn scan of every cell) |
 | R11 session | `src/server/auth.ts` (HMAC-SHA256-signed cookie, user re-read from the database each request) |
 

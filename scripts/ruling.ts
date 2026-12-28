@@ -1,4 +1,5 @@
-// Dev only: simulate the network's ruling on a pre-arbitration case.
+// Dev only: simulate the network's ruling on a pre-arbitration case,
+// or confirm the win (WON only) on a filed chargeback the merchant didn't answer by the deadline.
 // Usage: npm run ruling -- <case_id> WON|LOST
 import { prisma } from "../src/server/db";
 import { NETWORK_ACTOR, recordRuling } from "../src/server/disputes/service";

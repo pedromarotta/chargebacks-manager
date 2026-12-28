@@ -20,22 +20,35 @@ I'd built a disputes tool for a card processor before, so I knew the domain. For
 
 ## Run it
 
-Node 22. No Docker, no accounts.
+Node 22. It also runs on Node 25, with an npm engine warning. No Docker, no accounts.
 
 ```bash
 npm run setup   # installs, creates the database and fills it with demo data
 npm run dev     # http://localhost:3000
 npm test
+npm run reset   # start over with fresh demo data
 ```
+
+Deadlines are set relative to when you ran setup, so reset if you come back days later.
 
 Use the "Act as" switcher at the top to change person: Ana and Ben are analysts, Carla and Eve can approve, Dan can only read.
 
-To play the other side, send a merchant's answer or a ruling:
+### Try it
 
-```bash
-npm run representment -- CB-1234 "We shipped it, here is the receipt"
-npm run ruling -- CB-1234 WON
-```
+1. As Ana, open **Import** and choose `samples/disputes-today.csv` (setup creates it), then confirm. 12 rows go in and 2 are refused: one has a full card number, one has no amount.
+2. Still as Ana, open CB-1042 and type 30 in **P(win)**, then 60. The recommendation flips from accept to fight.
+3. As Carla, open CB-1088 in **Disputes** and click **Approve**. It's refused, because she proposed it.
+4. As Eve, approve the same case. It goes through. Carla's refused attempt is in **History**.
+5. Play the network and rule on it:
+   ```bash
+   npm run ruling -- CB-1088 WON
+   ```
+6. As Ana, open CB-1005 and click **File chargeback**. Then play the merchant:
+   ```bash
+   npm run representment -- CB-1005 "We shipped it, here is the receipt"
+   ```
+
+Refresh the case page after a command; it doesn't update by itself.
 
 ## Simulated vs real
 

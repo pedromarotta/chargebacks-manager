@@ -93,34 +93,92 @@ function passesLuhn(digits: string): boolean {
 }
 
 // Our own random IDs (UUID v4 with at least one letter). Their digits can pass Luhn by chance.
-const UUID_RE = /\b(?=[0-9a-f-]*[a-f])[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\b/g;
+const UUID_RE = /\b(?=[0-9a-f-]{0,35}[a-f])[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\b/g;
 
-/** True if the value holds any 13–19 digit number (spaces or dashes allowed) that passes Luhn. */
-export function containsCardNumber(value: string): boolean {
-  const candidates = value.replace(UUID_RE, "|").match(/\d(?:[ -]?\d){12,}/g) ?? [];
-  for (const candidate of candidates) {
-    const digits = candidate.replace(/[ -]/g, "");
-    if (digits.length <= 19) {
-      if (passesLuhn(digits)) return true;
-      continue;
-    }
-    // A longer digit run could hide a PAN glued to other digits; check every window.
-    for (let len = 13; len <= 19; len++) {
-      for (let start = 0; start + len <= digits.length; start++) {
-        if (passesLuhn(digits.slice(start, start + len))) return true;
-      }
+interface Span {
+  start: number;
+  end: number;
+}
+
+// Same length, so spans found in the masked text also fit the original.
+const maskIds = (value: string) => value.replace(UUID_RE, (id) => "|".repeat(id.length));
+const digitsOf = (value: string) => value.replace(/\D/g, "");
+
+// The usual ways to group a card number, and 13–19 unbroken digits. The lookahead lets matches overlap:
+// in "4821 4111 1111 1111 1111" the first four groups must not hide the real number.
+const CARD_SHAPES = [[4, 4, 4, 4], [4, 4, 4, 4, 3], [4, 6, 5], [4, 6, 4], [4, 3, 3, 3], [6, 13], ["13,19"]].map(
+  (groups) => new RegExp(`(?<!\\d)(?=(${groups.map((n) => `\\d{${n}}`).join("[\\s./_\\u2013-]{0,3}")})(?!\\d))`, "g"),
+);
+
+/** Card-shaped text that passes Luhn, whatever other digits stand next to it. Matches can overlap. */
+function cardShapes(masked: string): (Span & { digits: string })[] {
+  return CARD_SHAPES.flatMap((shape) =>
+    [...masked.matchAll(shape)].map((m) => ({ start: m.index, end: m.index + m[1].length, digits: digitsOf(m[1]) })),
+  ).filter((s) => passesLuhn(s.digits));
+}
+
+/** Digits joined by single spaces or dashes, in any grouping: 13–19 of them pass Luhn, or a window of a longer run does. */
+function runHoldsCardNumber(run: string): boolean {
+  const digits = digitsOf(run);
+  if (digits.length <= 19) return passesLuhn(digits);
+  // A longer digit run could hide a PAN glued to other digits; check every window.
+  for (let len = 13; len <= 19; len++) {
+    for (let start = 0; start + len <= digits.length; start++) {
+      if (passesLuhn(digits.slice(start, start + len))) return true;
     }
   }
   return false;
 }
 
-/** Replaces every card-number-looking digit run with a marker. Last line of defense for anything written or exported. */
+function cardNumberSpans(value: string): Span[] {
+  const masked = maskIds(value);
+  const runs = [...masked.matchAll(/\d(?:[ -]?\d){12,}/g)]
+    .filter((m) => runHoldsCardNumber(m[0]))
+    .map((m) => ({ start: m.index, end: m.index + m[0].length }));
+  return [...runs, ...cardShapes(masked)];
+}
+
+/** True if the text holds a 13–19 digit number that passes Luhn, even with an expiry, CVV or other digits after a separator. */
+export function containsCardNumber(value: string): boolean {
+  return cardNumberSpans(value).length > 0;
+}
+
+// A bracketed list of 8 or more plain numbers, like a PDF font's character widths.
+// Split in code: one regex match over a list of a million numbers overflows the stack, even with a single character class.
+const maskNumberLists = (text: string) =>
+  text
+    .split("[")
+    .map((part, i) => {
+      const end = part.indexOf("]");
+      if (i === 0 || end < 0) return part;
+      const items = part.slice(0, end).split(/\s/).filter(Boolean);
+      return items.length >= 8 && items.every((n) => /^\d{1,20}(\.\d{1,20})?$/.test(n)) ? `|${part.slice(end + 1)}` : part;
+    })
+    .join("[");
+// YYYYMMDDhhmmss, as PDFs write their dates.
+const TIMESTAMP_RE = /(?<!\d)(?:19|20)\d{12}(?!\d)/g;
+
+/**
+ * Variant for raw file bytes, which are full of digits: card shapes only, skipping font tables, unbroken timestamps
+ * and numbers starting with 0. No card number starts with 0, but every offset in a PDF's index does.
+ */
+export function fileTextContainsCardNumber(text: string): boolean {
+  const masked = maskNumberLists(maskIds(text)).replace(TIMESTAMP_RE, "|");
+  return cardShapes(masked).some((s) => !s.digits.startsWith("0"));
+}
+
+/** Replaces every card number `containsCardNumber` finds with a marker. Last line of defense for anything written or exported. */
 export function redactCardNumbers(value: string): string {
-  // Split keeps the UUIDs (odd items) so they pass through untouched.
-  return value
-    .split(new RegExp(`(${UUID_RE.source})`, "g"))
-    .map((part, i) => (i % 2 ? part : part.replace(/\d(?:[ -]?\d){12,}/g, (m) => (containsCardNumber(m) ? "[card number removed]" : m))))
-    .join("");
+  const spans = cardNumberSpans(value).sort((a, b) => a.start - b.start);
+  if (spans.length === 0) return value;
+  let out = "";
+  let at = 0;
+  for (const { start, end } of spans) {
+    if (start >= at) out += `${value.slice(at, start)}[card number removed]`;
+    at = Math.max(at, end);
+  }
+  // Again, because cutting one number out can leave a shorter run that now passes Luhn.
+  return redactCardNumbers(out + value.slice(at));
 }
 
 const AMOUNT_RE = /^\d{1,9}(\.\d{1,2})?$/;

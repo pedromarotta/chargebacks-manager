@@ -22,7 +22,12 @@ import { containsCardNumber, redactCardNumbers } from "@/server/import";
 import { makeCase, seedDb, users } from "./helpers";
 
 /** Backlog 6: no full card number can be stored, returned or exported, whatever a client sends. */
-const PANS = ["4111111111111111", "4111 1111 1111 1111", "5500-0000-0000-0004", "378282246310005"];
+const PANS = ["4111111111111111", "4111 1111 1111 1111", "5500-0000-0000-0004", "378282246310005", "4111.1111.1111.1111", "4111\u00A01111\u00A01111\u00A01111", "3056 930902 5904"];
+/** The same numbers with an expiry or CVV after them, as people type them. */
+const FOLLOWED = ["4111 1111 1111 1111 12/27", "4111111111111111 123", "3056 930902 5904 12/27"];
+const ALL = [...PANS, ...FOLLOWED];
+/** Looks for the digits themselves, so these checks don't depend on the detector they are testing. */
+const holdsLiteralPan = (s: string) => ["4111111111111111", "5500000000000004", "378282246310005", "30569309025904"].some((pan) => s.replace(/\D/g, "").includes(pan));
 const returned: unknown[] = [];
 const keep = <T>(r: T): T => (returned.push(r), r);
 
@@ -59,16 +64,17 @@ beforeAll(seedDb);
 
 describe("card number audit (backlog 6)", () => {
   it("every write path refuses a full card number in any free-text field", async () => {
-    for (const pan of PANS) {
+    for (const pan of ALL) {
       const text = `Cardholder used ${pan} at the store`;
 
+      const caseId = pan.replace(/ (12\/27|123)$/, "").replace(/\D/g, ""); // the number alone, without the expiry or CVV
       const csv = [
         HEADER,
         `X-${returned.length}-1,Norte Bank,4821,${pan},10.00,USD,FRAUD,${day(-2)},${day(5)},`,
         `X-${returned.length}-2,${pan},4821,Amazon,10.00,USD,FRAUD,${day(-2)},${day(5)},`,
         `X-${returned.length}-3,Norte Bank,${pan},Amazon,10.00,USD,FRAUD,${day(-2)},${day(5)},`,
         `X-${returned.length}-4,Norte Bank,4821,Amazon,10.00,USD,FRAUD,${day(-2)},${day(5)},"${text}"`,
-        `${pan.replace(/\D/g, "")},Norte Bank,4821,Amazon,10.00,USD,FRAUD,${day(-2)},${day(5)},`,
+        `${caseId},Norte Bank,4821,Amazon,10.00,USD,FRAUD,${day(-2)},${day(5)},`,
       ].join("\n");
       const imp = keep(await importDisputes(users.ana, { csv, dryRun: false }));
       expect(imp.ok && imp.value.imported).toBe(0);
@@ -94,8 +100,8 @@ describe("card number audit (backlog 6)", () => {
 
       const fresh = await makeCase({ status: "NEW" });
       keep(await setEvidence(users.ana, fresh.id, { key: pan.slice(0, 40), checked: true }));
-      keep(await attachEvidenceFile(users.ana, fresh.id, { key: "cardholder_statement", filename: `${pan}.pdf`, bytes: pdf("ok") }));
-      keep(await attachEvidenceFile(users.ana, fresh.id, { key: "cardholder_statement", filename: "statement.pdf", bytes: pdf(text) }));
+      expect(keep(await attachEvidenceFile(users.ana, fresh.id, { key: "statement", filename: `${pan}.pdf`, bytes: pdf("ok") }))).toMatchObject({ ok: false, code: "INVALID_INPUT" });
+      expect(keep(await attachEvidenceFile(users.ana, fresh.id, { key: "statement", filename: "statement.pdf", bytes: pdf(text) }))).toMatchObject({ ok: false, code: "INVALID_INPUT" });
       keep(await fileChargeback(users.ana, pan));
       keep(await proposeDecision(users.ana, pan, { decisionType: "ACCEPT_LOSS_WRITE_OFF", note: text }));
     }
@@ -105,7 +111,11 @@ describe("card number audit (backlog 6)", () => {
     const all = await storedStrings();
     expect(all.length).toBeGreaterThan(200);
     expect(all.filter((s) => containsCardNumber(s.value)).map((s) => s.where)).toEqual([]);
-    for (const f of uploadedFiles()) expect(containsCardNumber(readFileSync(f).toString("latin1")), f).toBe(false);
+    expect(all.filter((s) => holdsLiteralPan(s.value)).map((s) => s.where)).toEqual([]);
+    for (const f of uploadedFiles()) {
+      expect(containsCardNumber(readFileSync(f).toString("latin1")), f).toBe(false);
+      expect(holdsLiteralPan(readFileSync(f).toString("latin1")), f).toBe(false);
+    }
     expect(await prisma.history.count({ where: { after: { contains: '"code":"CARD_NUMBER"' } } })).toBeGreaterThanOrEqual(PANS.length * 6);
   });
 
@@ -121,6 +131,35 @@ describe("card number audit (backlog 6)", () => {
     keep(h);
     const leaks = returned.map((r) => JSON.stringify(r)).filter(containsCardNumber);
     expect(leaks).toEqual([]);
+    expect(returned.map((r) => JSON.stringify(r)).filter(holdsLiteralPan)).toEqual([]);
+  });
+
+  it("catches a card number next to other digits and in any grouping, and redaction leaves none behind", () => {
+    const more = [
+      "4111 1111 1111 1111 123", "3782 822463 10005 12/27", "Order 7 4111 1111 1111 1111", "card 4111111111111111 123 used", "last4 4821 4111 1111 1111 1111",
+      "4111/1111/1111/1111", "4111  1111  1111  1111", "4111   1111   1111   1111", "4111 - 1111 - 1111 - 1111", "4111\u20131111\u20131111\u20131111", "4111_1111_1111_1111 12/27", "41 1111 1111 1111 11", "4222 222 222 222", "4222 222 222 222 12/27", "3056 930902 5904 123", "3056.930902.5904", "3056/930902/5904", "621218 5296307418521 123",
+      "4111 1111 1111 1111 and 5500-0000-0000-0004 12/27",
+      // Cutting out the first number leaves a run that passes Luhn only on its own.
+      "4111.1111.1111.1111 37 8282 2463 1000 5",
+    ];
+    for (const s of [...ALL, ...more]) {
+      expect(containsCardNumber(s), s).toBe(true);
+      expect(containsCardNumber(redactCardNumbers(s)), s).toBe(false);
+      expect(holdsLiteralPan(redactCardNumbers(s)), s).toBe(false);
+    }
+    expect(redactCardNumbers("Read out 4111 1111 1111 1111 12/27 today")).toBe("Read out [card number removed] 12/27 today");
+    for (const s of ["2026-12-28 20:22", "order 4111111111111112"]) {
+      expect(containsCardNumber(s), s).toBe(false);
+      expect(redactCardNumbers(s)).toBe(s);
+    }
+  });
+
+  it("a proposal note with a card number and its expiry is refused and stored nowhere", async () => {
+    const c = await makeCase({ amountCents: 2000 });
+    const note = "Cardholder read out 4111 1111 1111 1111 12/27 on the call";
+    expect(await proposeDecision(users.ana, c.id, { decisionType: "ACCEPT_LOSS_WRITE_OFF", note })).toMatchObject({ ok: false, code: "CARD_NUMBER" });
+    expect(await prisma.dispute.findUniqueOrThrow({ where: { id: c.id } })).toMatchObject({ status: "REPRESENTMENT_RECEIVED", proposalNote: null });
+    expect((await storedStrings()).filter((s) => holdsLiteralPan(s.value) || s.value.includes("read out"))).toEqual([]);
   });
 
   it("leaves our own random IDs alone, but still catches a card number next to one", () => {

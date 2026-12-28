@@ -19,7 +19,7 @@ import {
   REPRESENTMENT_WINDOW_DAYS,
   RESPONSE_WINDOW_DAYS,
   addDays,
-  isOpen,
+  isOurTurn,
   isPastDeadline,
   isSelfDecision,
   isValidNote,
@@ -162,7 +162,7 @@ export async function deliverAfterCommit(): Promise<void> {
 
 /**
  * Loads the case and applies the checks every case write shares, in order:
- * role (R5), existence, then the deadline (R1), which expires an open case that is past due.
+ * role (R5), existence, then the deadline (R1), which expires a past-due case if the next step was ours.
  */
 async function loadCase(w: Writer, rawId: unknown, now: Date): Promise<Refusal | Dispute> {
   const id = DisputeId.safeParse(rawId);
@@ -177,7 +177,7 @@ async function loadCase(w: Writer, rawId: unknown, now: Date): Promise<Refusal |
   if (dispute.status === "EXPIRED") {
     return w.refuse("PAST_DEADLINE", { before: { status: dispute.status } });
   }
-  if (isOpen(dispute.status) && isPastDeadline(dispute.dueAt, now)) {
+  if (isOurTurn(dispute.status) && isPastDeadline(dispute.dueAt, now)) {
     const expired = await w.tx.dispute.updateMany({
       where: { id: dispute.id, status: dispute.status },
       data: { status: "EXPIRED" },
@@ -751,7 +751,8 @@ function previewOf(row: ValidDisputeRow): NonNullable<ImportRowView["row"]> {
 }
 
 function batchIdFor(now: Date): string {
-  return `IMP-${now.toISOString().slice(0, 10).replaceAll("-", "")}-${randomUUID().slice(0, 6).toUpperCase()}`;
+  // "_" and not "-": the card number scan joins digits across dashes, and date plus random digits can pass Luhn.
+  return `IMP-${now.toISOString().slice(0, 10).replaceAll("-", "")}_${randomUUID().slice(0, 6).toUpperCase()}`;
 }
 
 /** Previews (dryRun) or imports the daily disputes file. One history row per batch. */
@@ -927,7 +928,7 @@ export async function receiveRepresentment(
   });
 }
 
-/** Action 5: the network rules on a pre-arbitration case. */
+/** Action 5: the network rules on a pre-arbitration case, or confirms the win when the merchant never answered (BUSINESS_RULES §1). */
 export async function recordRuling(actor: Actor, disputeId: unknown, input: unknown, now = new Date()): Promise<Result<DisputeView>> {
   return inWrite(actor, "ruling", String(disputeId), async (w) => {
     const id = DisputeId.safeParse(disputeId);
@@ -937,12 +938,22 @@ export async function recordRuling(actor: Actor, disputeId: unknown, input: unkn
     if (!d) return w.refuse("NOT_FOUND");
     const parsed = RulingInput.safeParse(input);
     if (!parsed.success) return w.refuse("INVALID_INPUT", { message: "The ruling must be WON or LOST." });
-    if (statusOf(d) !== "PRE_ARB_FILED") {
-      return w.refuse("INVALID_STATUS", { message: "Rulings only apply to pre-arbitration cases.", before: { status: d.status } });
+    const from = statusOf(d);
+    if (from !== "PRE_ARB_FILED" && from !== "CHARGEBACK_FILED") {
+      return w.refuse("INVALID_STATUS", {
+        message: "Rulings only apply to pre-arbitration cases, or to filed chargebacks the merchant didn't answer.",
+        before: { status: d.status },
+      });
+    }
+    if (from === "CHARGEBACK_FILED" && parsed.data.outcome === "LOST") {
+      return w.refuse("INVALID_STATUS", { message: "A filed chargeback can't be ruled lost before the merchant answers.", before: { status: d.status } });
+    }
+    if (from === "CHARGEBACK_FILED" && !isPastDeadline(d.dueAt, now)) {
+      return w.refuse("INVALID_STATUS", { message: "The merchant can still answer until the deadline, so this case isn't won yet.", before: { status: d.status } });
     }
     const status: Status = parsed.data.outcome === "WON" ? "CLOSED_WON" : "CLOSED_LOST";
     const claimed = await w.tx.dispute.updateMany({
-      where: { id: d.id, status: "PRE_ARB_FILED" },
+      where: { id: d.id, status: from },
       // Backlog 9: with no provisional credit, the cardholder only gets the money after the win (BUSINESS_RULES §5).
       data: { status, updatedAt: now, ...(status === "CLOSED_WON" && d.provisionalCreditCents === 0 ? { fundsStatus: "FUNDS_NOT_YET_RECEIVED" } : {}) },
     });
