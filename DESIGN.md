@@ -6,7 +6,7 @@ A calm, dense operations tool in the style of Linear or the Stripe dashboard. An
 - shadcn/ui, adding only the components needed: Button, Badge, Table, Card, Tabs, Dialog, Select, Textarea, Tooltip, Separator, Toast.
 - Inter through next/font, with tabular numbers for money and dates.
 - An 8px grid, 44px table rows, and a maximum page width of 1280px.
-- Top-left: "Chargebacks Manager · Internal tools". No Cognition or Microsoft branding.
+- Top-left: "Chargebacks Manager · Internal tools".
 
 Neutral greys with one accent (indigo-600). Status colours only carry meaning:
 
