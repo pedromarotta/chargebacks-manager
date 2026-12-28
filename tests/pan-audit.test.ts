@@ -18,7 +18,7 @@ import {
 } from "@/server/disputes/service";
 import { exportHistory, exportQueue } from "@/server/export";
 import { record } from "@/server/history";
-import { containsCardNumber } from "@/server/import";
+import { containsCardNumber, redactCardNumbers } from "@/server/import";
 import { makeCase, seedDb, users } from "./helpers";
 
 /** Backlog 6: no full card number can be stored, returned or exported, whatever a client sends. */
@@ -121,6 +121,17 @@ describe("card number audit (backlog 6)", () => {
     keep(h);
     const leaks = returned.map((r) => JSON.stringify(r)).filter(containsCardNumber);
     expect(leaks).toEqual([]);
+  });
+
+  it("leaves our own random IDs alone, but still catches a card number next to one", () => {
+    const id = "1d460b99-c583-4e70-a6b8-620507259676"; // its digits pass Luhn by chance
+    expect(containsCardNumber(id)).toBe(false);
+    expect(redactCardNumbers(`${id}.pdf`)).toBe(`${id}.pdf`);
+    for (const pan of PANS) {
+      expect(containsCardNumber(`${id} ${pan}`)).toBe(true);
+      expect(redactCardNumbers(`${id} ${pan}`)).toBe(`${id} [card number removed]`);
+      expect(containsCardNumber(`${id}-${pan}`)).toBe(true);
+    }
   });
 
   it("History itself scrubs a card number that a caller failed to refuse", async () => {

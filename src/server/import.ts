@@ -92,9 +92,12 @@ function passesLuhn(digits: string): boolean {
   return sum % 10 === 0;
 }
 
+// Our own random IDs (UUID v4 with at least one letter). Their digits can pass Luhn by chance.
+const UUID_RE = /\b(?=[0-9a-f-]*[a-f])[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\b/g;
+
 /** True if the value holds any 13–19 digit number (spaces or dashes allowed) that passes Luhn. */
 export function containsCardNumber(value: string): boolean {
-  const candidates = value.match(/\d(?:[ -]?\d){12,}/g) ?? [];
+  const candidates = value.replace(UUID_RE, "|").match(/\d(?:[ -]?\d){12,}/g) ?? [];
   for (const candidate of candidates) {
     const digits = candidate.replace(/[ -]/g, "");
     if (digits.length <= 19) {
@@ -113,7 +116,11 @@ export function containsCardNumber(value: string): boolean {
 
 /** Replaces every card-number-looking digit run with a marker. Last line of defense for anything written or exported. */
 export function redactCardNumbers(value: string): string {
-  return value.replace(/\d(?:[ -]?\d){12,}/g, (m) => (containsCardNumber(m) ? "[card number removed]" : m));
+  // Split keeps the UUIDs (odd items) so they pass through untouched.
+  return value
+    .split(new RegExp(`(${UUID_RE.source})`, "g"))
+    .map((part, i) => (i % 2 ? part : part.replace(/\d(?:[ -]?\d){12,}/g, (m) => (containsCardNumber(m) ? "[card number removed]" : m))))
+    .join("");
 }
 
 const AMOUNT_RE = /^\d{1,9}(\.\d{1,2})?$/;
