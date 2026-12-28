@@ -1,6 +1,6 @@
 # How this was built
 
-Everything in this repo except AGENTS.md, SPEC.md, BUSINESS_RULES.md, DESIGN.md, BUILD_LOG.md, ARCHITECTURE.md, docs/KEY_DECISIONS.md and the first lines of README.md was written by Devin, from one Slack request plus one follow-up for the review fixes. I reviewed every PR and merged them in order.
+Everything in this repo except AGENTS.md, SPEC.md, BUSINESS_RULES.md, DESIGN.md, BUILD_LOG.md, ARCHITECTURE.md and README.md was written by Devin, from one Slack request plus one follow-up for the review fixes. I reviewed every PR and merged them in order. One bug was fixed later, in December: the card number check could mistake our own random IDs for card numbers.
 
 ## Inputs (written by me, committed before the run)
 - **AGENTS.md:** stack, layout, controls, PR rules, and how to work from a Slack request.
